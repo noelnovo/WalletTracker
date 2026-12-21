@@ -29,35 +29,41 @@ internal suspend fun syncWithSessionRecovery(
 ): SyncOutcome {
     try {
         if (refreshRequired) {
-            try {
-                refresh()
-            } catch (error: ApiFailure) {
-                if (error.status == 401) return SyncOutcome.AUTHENTICATION_REQUIRED
-                throw error
-            }
+            val refreshOutcome = refreshOrAuthRequired(refresh)
+            if (refreshOutcome != null) return refreshOutcome
         }
-        try {
-            transfer()
-            return SyncOutcome.SUCCESS
-        } catch (error: ApiFailure) {
-            if (error.status != 401) throw error
-        }
-        try {
-            refresh()
-        } catch (error: ApiFailure) {
-            if (error.status == 401) return SyncOutcome.AUTHENTICATION_REQUIRED
-            throw error
-        }
-        try {
-            transfer()
-            return SyncOutcome.SUCCESS
-        } catch (error: ApiFailure) {
-            if (error.status == 401) return SyncOutcome.AUTHENTICATION_REQUIRED
-            throw error
-        }
+        if (transferOrUnauthorized(transfer)) return SyncOutcome.SUCCESS
+        val refreshOutcome = refreshOrAuthRequired(refresh)
+        if (refreshOutcome != null) return refreshOutcome
+        transfer()
+        return SyncOutcome.SUCCESS
+    } catch (error: ApiFailure) {
+        if (error.status == 401) return SyncOutcome.AUTHENTICATION_REQUIRED
+        onRetryable(error)
+        return SyncOutcome.RETRYABLE
     } catch (error: IOException) {
         onRetryable(error)
         return SyncOutcome.RETRYABLE
+    }
+}
+
+private suspend fun refreshOrAuthRequired(refresh: suspend () -> Unit): SyncOutcome? {
+    try {
+        refresh()
+    } catch (error: ApiFailure) {
+        if (error.status == 401) return SyncOutcome.AUTHENTICATION_REQUIRED
+        throw error
+    }
+    return null
+}
+
+private suspend fun transferOrUnauthorized(transfer: suspend () -> Unit): Boolean {
+    return try {
+        transfer()
+        true
+    } catch (error: ApiFailure) {
+        if (error.status != 401) throw error
+        false
     }
 }
 

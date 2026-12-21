@@ -634,38 +634,50 @@ class WalletActivity : AppCompatActivity() {
         val attempt = ++biometricAttempt
         try {
             val cipher = DeviceVault(this, id).unlockCipher()
-            val prompt = BiometricPrompt(this, ContextCompat.getMainExecutor(this), object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    if (attempt != biometricAttempt) return
-                    unlockGate.finished()
-                    if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
-                    val raw = try {
-                        String(requireNotNull(result.cryptoObject?.cipher).doFinal(android.util.Base64.decode(wrapped, android.util.Base64.NO_WRAP)))
-                    } catch (_: Exception) {
-                        login(usePassword = true)
-                        message("Fingerprint unavailable. Sign in again.")
-                        return
-                    }
-                    authenticationJob = task {
-                        when (model.unlock(id, raw)) {
-                            SyncOutcome.AUTHENTICATION_REQUIRED -> login(usePassword = true)
-                            SyncOutcome.SUCCESS, SyncOutcome.RETRYABLE -> render()
-                        }
-                    }
-                }
-                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                    if (attempt != biometricAttempt) return
-                    unlockGate.finished()
-                    if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
-                    if (errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON) login(usePassword = true) else message(errString.toString())
-                }
-            })
+            val prompt = BiometricPrompt(this, ContextCompat.getMainExecutor(this), biometricCallback(attempt, id, wrapped))
             val info = BiometricPrompt.PromptInfo.Builder().setTitle("Unlock your wallet")
                 .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
                 .setNegativeButtonText(USE_PASSWORD).build()
             biometricPrompt = prompt
             prompt.authenticate(info, BiometricPrompt.CryptoObject(cipher))
-        } catch (_: Exception) { unlockGate.finished(); login(usePassword = true); message("Fingerprint unavailable. Sign in again.") }
+        } catch (_: Exception) {
+            unlockGate.finished(); login(usePassword = true); message("Fingerprint unavailable. Sign in again.")
+        }
+    }
+
+    private fun biometricCallback(attempt: Int, id: String, wrapped: String) =
+        object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                if (!biometricAttemptIsCurrent(attempt)) return
+                val raw = unwrapRefresh(result, wrapped) ?: return
+                authenticationJob = task {
+                    when (model.unlock(id, raw)) {
+                        SyncOutcome.AUTHENTICATION_REQUIRED -> login(usePassword = true)
+                        SyncOutcome.SUCCESS, SyncOutcome.RETRYABLE -> render()
+                    }
+                }
+            }
+
+            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                if (!biometricAttemptIsCurrent(attempt)) return
+                if (errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON) login(usePassword = true) else message(errString.toString())
+            }
+        }
+
+    private fun biometricAttemptIsCurrent(attempt: Int): Boolean {
+        if (attempt != biometricAttempt) return false
+        unlockGate.finished()
+        return lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+    }
+
+    private fun unwrapRefresh(result: BiometricPrompt.AuthenticationResult, wrapped: String): String? {
+        return try {
+            String(requireNotNull(result.cryptoObject?.cipher).doFinal(android.util.Base64.decode(wrapped, android.util.Base64.NO_WRAP)))
+        } catch (_: Exception) {
+            login(usePassword = true)
+            message("Fingerprint unavailable. Sign in again.")
+            null
+        }
     }
 
     private fun offerLegacyMigration() {
