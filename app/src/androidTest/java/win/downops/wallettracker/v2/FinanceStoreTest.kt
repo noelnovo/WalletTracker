@@ -7,6 +7,7 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.security.KeyStore
 import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
@@ -168,5 +169,76 @@ class FinanceStoreTest {
         val attempted = runCatching { vault.unlockCipher().doFinal(android.util.Base64.decode(wrapped, android.util.Base64.NO_WRAP)) }
         assertTrue("Private-key decryption must require a biometric match", attempted.isFailure)
         vault.forgetLogin()
+    }
+
+    @Test fun forgetLoginRemovesLoginCapabilityButKeepsSealedWalletDataReadable() {
+        org.junit.Assume.assumeTrue(androidx.biometric.BiometricManager.from(context).canAuthenticate(
+            androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG) == androidx.biometric.BiometricManager.BIOMETRIC_SUCCESS)
+        val account = "instrumentation-${UUID.randomUUID()}"
+        val vault = DeviceVault(context, account)
+        val suffix = DeviceVault.hash(account)
+        val loginAlias = "wallet.v2.login.$suffix"
+        val dataAlias = "wallet.v2.data.$suffix"
+        val keys = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        try {
+            val purpose = "record:session-recovery"
+            val sealed = vault.seal("synthetic-wallet-record", purpose)
+            vault.wrapRefresh("synthetic-refresh-${UUID.randomUUID()}")
+            assertTrue(keys.containsAlias(loginAlias))
+            assertTrue(keys.containsAlias(dataAlias))
+
+            vault.forgetLogin()
+
+            assertFalse(keys.containsAlias(loginAlias))
+            assertTrue(keys.containsAlias(dataAlias))
+            assertTrue(runCatching { vault.unlockCipher() }.isFailure)
+            assertEquals("synthetic-wallet-record", vault.open(sealed, purpose))
+        } finally {
+            keys.deleteEntry(loginAlias)
+            keys.deleteEntry(dataAlias)
+        }
+    }
+
+    @Test fun forgetLoginPreservesSavedRecordAndPendingOperationAcrossReopen() {
+        org.junit.Assume.assumeTrue(androidx.biometric.BiometricManager.from(context).canAuthenticate(
+            androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG) == androidx.biometric.BiometricManager.BIOMETRIC_SUCCESS)
+        val account = "instrumentation-${UUID.randomUUID()}"
+        val suffix = DeviceVault.hash(account)
+        val databaseName = "finance-v2-${suffix.take(32)}.db"
+        val loginAlias = "wallet.v2.login.$suffix"
+        val dataAlias = "wallet.v2.data.$suffix"
+        val keys = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        var openStore: FinanceStore? = null
+        try {
+            val initial = FinanceStore(context, account).also { openStore = it }
+            val saved = initial.save("category", JSONObject().put("name", "Session recovery"))
+            val pendingBefore = initial.pending()
+            assertEquals(1, pendingBefore.length())
+            val operationId = pendingBefore.getJSONObject(0).getString("operation_id")
+            val vault = DeviceVault(context, account)
+            vault.wrapRefresh("synthetic-refresh-${UUID.randomUUID()}")
+            assertTrue(keys.containsAlias(loginAlias))
+
+            vault.forgetLogin()
+
+            assertFalse(keys.containsAlias(loginAlias))
+            assertTrue(keys.containsAlias(dataAlias))
+            initial.close()
+            openStore = null
+            val reopened = FinanceStore(context, account).also { openStore = it }
+            val rows = reopened.rows()
+            assertEquals(1, rows.size)
+            assertEquals(saved.getString("id"), rows.single().getString("id"))
+            assertEquals("Session recovery", rows.single().getJSONObject("payload").getString("name"))
+            val pendingAfter = reopened.pending()
+            assertEquals(1, pendingAfter.length())
+            assertEquals(saved.getString("id"), pendingAfter.getJSONObject(0).getString("id"))
+            assertEquals(operationId, pendingAfter.getJSONObject(0).getString("operation_id"))
+        } finally {
+            openStore?.close()
+            context.deleteDatabase(databaseName)
+            keys.deleteEntry(loginAlias)
+            keys.deleteEntry(dataAlias)
+        }
     }
 }

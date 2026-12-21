@@ -1,0 +1,16 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "references": {
+    "backend": {
+      "path": "../WalletTrackerBackend",
+      "description": "WalletTracker backend source. Attach and inspect only when an Android feature needs API contract or backend changes. Use the local checkout for edits, not a remotely refreshed cache.",
+    },
+  },
+  "permissions": [
+    {
+      "action": "external_directory",
+      "resource": "*/WalletTrackerBackend/*",
+      "effect": "ask",
+    },
+  ],
+}

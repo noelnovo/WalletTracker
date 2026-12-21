@@ -13,6 +13,54 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
 import java.io.IOException
 
+enum class SyncOutcome { SUCCESS, RETRYABLE, AUTHENTICATION_REQUIRED }
+
+const val SESSION_EXPIRED_MESSAGE = "Your saved session expired. Sign in with your password. Wallet changes remain on this phone."
+
+/**
+ * Runs one sync attempt, forcing at most one refresh when a data transfer rejects the access token.
+ * Retryable failures are reported unchanged so the model can retain its existing status behavior.
+ */
+internal suspend fun syncWithSessionRecovery(
+    refreshRequired: Boolean,
+    refresh: suspend () -> Unit,
+    transfer: suspend () -> Unit,
+    onRetryable: suspend (IOException) -> Unit = {}
+): SyncOutcome {
+    try {
+        if (refreshRequired) {
+            try {
+                refresh()
+            } catch (error: ApiFailure) {
+                if (error.status == 401) return SyncOutcome.AUTHENTICATION_REQUIRED
+                throw error
+            }
+        }
+        try {
+            transfer()
+            return SyncOutcome.SUCCESS
+        } catch (error: ApiFailure) {
+            if (error.status != 401) throw error
+        }
+        try {
+            refresh()
+        } catch (error: ApiFailure) {
+            if (error.status == 401) return SyncOutcome.AUTHENTICATION_REQUIRED
+            throw error
+        }
+        try {
+            transfer()
+            return SyncOutcome.SUCCESS
+        } catch (error: ApiFailure) {
+            if (error.status == 401) return SyncOutcome.AUTHENTICATION_REQUIRED
+            throw error
+        }
+    } catch (error: IOException) {
+        onRetryable(error)
+        return SyncOutcome.RETRYABLE
+    }
+}
+
 class WalletModel(application: Application) : AndroidViewModel(application) {
     private val prefs = application.getSharedPreferences("wallet-v2-auth", 0)
     private val api = FinanceApi()
@@ -82,10 +130,10 @@ class WalletModel(application: Application) : AndroidViewModel(application) {
         changes.value++
     }
 
-    suspend fun unlock(id: String, rawRefresh: String) {
+    suspend fun unlock(id: String, rawRefresh: String): SyncOutcome {
         mutex.withLock { openAccount(id); refresh = rawRefresh; access = null }
         status.value = "Offline"
-        sync()
+        return sync()
     }
 
     suspend fun localOnly() {
@@ -112,25 +160,31 @@ class WalletModel(application: Application) : AndroidViewModel(application) {
         sync()
     } }
 
-    suspend fun sync() = mutex.withLock {
-        val local = store ?: return@withLock
-        if (!unlocked) return@withLock
-        if (account == "local" || refresh == null) return@withLock
+    suspend fun sync(): SyncOutcome = mutex.withLock {
+        val local = store ?: return@withLock SyncOutcome.RETRYABLE
+        if (!unlocked) return@withLock SyncOutcome.RETRYABLE
+        if (account == "local" || refresh == null) return@withLock SyncOutcome.SUCCESS
         syncAccount(local)
     }
 
-    private suspend fun syncAccount(local: FinanceStore) {
-        try {
-            status.value = "Syncing…"
-            if (access == null || System.currentTimeMillis() >= expiry) {
-                acceptTokens(api.call("refresh", JSONObject().put("refresh_token", refresh)))
+    private suspend fun syncAccount(local: FinanceStore): SyncOutcome {
+        status.value = "Syncing…"
+        val outcome = syncWithSessionRecovery(
+            refreshRequired = access == null || System.currentTimeMillis() >= expiry,
+            refresh = { acceptTokens(api.call("refresh", JSONObject().put("refresh_token", refresh))) },
+            transfer = { if (unlocked) transfer(local) },
+            onRetryable = { error -> recordSyncFailure(local, error) }
+        )
+        when (outcome) {
+            SyncOutcome.AUTHENTICATION_REQUIRED -> {
+                status.value = SESSION_EXPIRED_MESSAGE
+                // Forget only login capability. The encrypted account DB and its data key remain intact.
+                forget()
             }
-            if (!unlocked) return
-            transfer(local)
-            updateSyncStatus(local)
-        } catch (error: IOException) {
-            recordSyncFailure(local, error)
+            SyncOutcome.SUCCESS -> updateSyncStatus(local)
+            SyncOutcome.RETRYABLE -> Unit
         }
+        return outcome
     }
 
     private suspend fun updateSyncStatus(local: FinanceStore) {
@@ -199,7 +253,11 @@ class WalletModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun forget() {
-        savedAccount?.let { DeviceVault(getApplication(), it).forgetLogin() }
+        try {
+            savedAccount?.let { DeviceVault(getApplication(), it).forgetLogin() }
+        } catch (_: Exception) {
+            // Fail closed: an orphaned login alias is safer than retaining a usable session.
+        }
         prefs.edit().remove("account").remove("refresh").apply()
         clearMemory()
     }

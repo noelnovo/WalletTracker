@@ -2,6 +2,7 @@ package win.downops.wallettracker.v2
 
 import android.view.ViewGroup
 import android.view.View
+import android.view.WindowManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.google.android.material.bottomnavigation.BottomNavigationView
@@ -23,6 +24,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.android.material.button.MaterialButton
 import org.hamcrest.Matchers.allOf
+import org.hamcrest.Matchers.equalTo
 import org.hamcrest.Matchers.startsWith
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -89,6 +91,40 @@ class WalletUiTest {
             onView(withHint("Password")).check(matches(withText("")))
             action("Already have an account? Sign in").perform(click())
             action("Sign in").check(matches(isDisplayed()))
+        }
+    }
+
+    @Test fun activityWindowAllowsScreenshots() {
+        ActivityScenario.launch(WalletActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                assertTrue("Login should allow screenshots when FLAG_SECURE is disabled",
+                    activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE == 0)
+            }
+            localWallet(scenario)
+            scenario.onActivity { activity ->
+                assertTrue("Unlocked wallet should allow screenshots when FLAG_SECURE is disabled",
+                    activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE == 0)
+            }
+        }
+    }
+
+    @Test fun sessionExpiredLockShowsPasswordExplanation() {
+        ActivityScenario.launch(WalletActivity::class.java).use { scenario ->
+            localWallet(scenario)
+            action("Add expense").perform(click())
+            onView(withTagValue(equalTo("wallet-form-title"))).check(matches(withText("Add expense")))
+            scenario.onActivity { activity ->
+                val model = ViewModelProvider(activity)[WalletModel::class.java]
+                model.status.value = SESSION_EXPIRED_MESSAGE
+                model.lock()
+            }
+            onView(withTagValue(equalTo("wallet-form-title"))).check(doesNotExist())
+            onView(withHint("Password")).check(matches(isDisplayed()))
+            onView(withText(SESSION_EXPIRED_MESSAGE)).check(matches(isDisplayed()))
+            scenario.onActivity { activity ->
+                assertTrue("Session expiry should keep screenshots allowed",
+                    activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE == 0)
+            }
         }
     }
 

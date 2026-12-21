@@ -9,13 +9,16 @@ on-device records, fingerprint unlock, and optional account sync over HTTPS.
 - Split bills with exact-cent shares and per-person extras.
 - Use a local-only wallet or sync an authenticated account with API v2.
 - Automatically request fingerprint unlock when reopening a remembered account;
-  cancellation leaves a retry button and password fallback.
+  cancellation leaves a retry button and password fallback. Rejected saved sessions
+  require password reauthentication without deleting local records; offline
+  failures retain cached wallet access.
 - Neutral light and black/charcoal dark themes with restrained fuchsia accents.
 - Stable bottom navigation with cached tab pages and background wallet loading.
 
 Local records use Android Keystore-backed encryption. API v2 uses HTTPS and
 short-lived access tokens with rotated refresh tokens—not the retired v1 hybrid
-encryption protocol. Screens remain protected against screenshots and recording.
+encryption protocol. Screenshots/screen recording are currently allowed by
+explicit product decision.
 
 Older v1 installations must sign in once by password instead of decrypting a
 legacy AES-CBC biometric password. Current v2 fingerprint login is unchanged.
@@ -108,8 +111,9 @@ features.
 
 - [Architecture and security boundaries](docs/architecture.md)
 - [Automation layout and commands](docs/automation.md)
+- [OpenCode feature and release workflow](docs/opencode-workflow.md)
 - [Release procedure and troubleshooting](docs/releasing.md)
-- Release notes: [3.1.1](docs/releases/3.1.1.md), [3.1.0](docs/releases/3.1.0.md), [3.0.0](docs/releases/3.0.0.md)
+- Release notes: [3.2.0](docs/releases/3.2.0.md), [3.1.1](docs/releases/3.1.1.md), [3.1.0](docs/releases/3.1.0.md), [3.0.0](docs/releases/3.0.0.md)
 
 The old v1 screenshots have been removed. Personal wallet data is never used for
 public screenshots.

@@ -80,10 +80,14 @@ Enrollment invalidation fails closed to password login. Data/outbox/conflicts
 are AES-256-GCM sealed with account/record-bound associated data and device
 Keystore keys (StrongBox where supported, otherwise device Keystore).
 
-Backups/device transfer, cleartext HTTP, redirect-following and sensitive screen
-capture are disabled. Leaving the activity immediately locks its UI and dismisses
+Backups/device transfer, cleartext HTTP, and redirect-following are disabled.
+Leaving the activity immediately locks its UI and dismisses
 sensitive dialogs; an in-flight sync finishes before the database closes.
-Passwords are never trimmed before submission. A compromised
+A data-sync 401 forces one token refresh and transfer retry at most. A terminal
+401 clears only the remembered session/login key and requests password
+reauthentication; the encrypted database and pending operations remain on the
+phone. Offline and non-401 failures retain the remembered session and cached
+wallet access. Passwords are never trimmed before submission. A compromised
 OS/process can still abuse an unlocked session, observe input or read runtime
 plaintext; Keystore cannot make that threat impossible. Debug APKs are
 debuggable test software, not production anti-tamper builds.

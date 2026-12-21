@@ -120,7 +120,6 @@ class WalletActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(design.surface) }
         setContentView(root)
@@ -161,9 +160,7 @@ class WalletActivity : AppCompatActivity() {
         unlockGate.finished()
         if (!isChangingConfigurations) {
             unlockGate.foregroundEnded()
-            activeSnackbar?.dismiss(); activeSnackbar = null
-            activeDialogs.toList().forEach { it.dismiss() }
-            (supportFragmentManager.findFragmentByTag(DATE_PICKER_TAG) as? androidx.fragment.app.DialogFragment)?.dismissAllowingStateLoss()
+            dismissSensitiveUi()
             if (model.unlocked) {
                 showingLogin = false; visibleRows = emptyList(); categoryNames = emptyMap()
                 dataLoad?.cancel(); allRows = emptyList(); pendingChanges = 0
@@ -280,10 +277,14 @@ class WalletActivity : AppCompatActivity() {
         activeDialogs.add(dialog)
         dialog.setOnDismissListener { activeDialogs.remove(dialog) }
         dialog.window?.apply {
-            addFlags(WindowManager.LayoutParams.FLAG_SECURE)
             setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
         dialog.show()
+    }
+    private fun dismissSensitiveUi() {
+        activeSnackbar?.dismiss(); activeSnackbar = null
+        activeDialogs.toList().forEach { it.dismiss() }
+        (supportFragmentManager.findFragmentByTag(DATE_PICKER_TAG) as? androidx.fragment.app.DialogFragment)?.dismissAllowingStateLoss()
     }
     /** A scrollable form with its action outside the scroll area and above the IME. */
     private fun formDialog(title: String, body: LinearLayout, saveLabel: String = "Save",
@@ -352,9 +353,9 @@ class WalletActivity : AppCompatActivity() {
     }
 
     private fun resetLockedShell() {
+            dismissSensitiveUi()
             migrationCheckedForAccount = null
             legacyDataAvailable = false
-            activeSnackbar?.dismiss(); activeSnackbar = null
             visibleRows = emptyList(); categoryNames = emptyMap()
             dataLoad?.cancel(); allRows = emptyList(); pendingChanges = 0
             shellStore = null; navigation = null; loadedRevision = -1; requestedRevision = -1; renderedScreen = -1
@@ -552,7 +553,12 @@ class WalletActivity : AppCompatActivity() {
     private fun credentialForm(page: LinearLayout, body: LinearLayout, createAccount: Boolean,
                                biometricAvailable: Boolean, savedUsername: String) {
         body.addView(design.text(if (createAccount) "Create account" else "Sign in", 28f, ink, true))
-        body.addView(text(if (createAccount) "Choose your account details." else "Access your synced wallet.", 14f, muted).apply {
+        val explanation = when {
+            createAccount -> "Choose your account details."
+            model.status.value == SESSION_EXPIRED_MESSAGE -> SESSION_EXPIRED_MESSAGE
+            else -> "Access your synced wallet."
+        }
+        body.addView(text(explanation, 14f, muted).apply {
             setPadding(0, dp(4), 0, dp(20))
         })
         val username = input(body, "Username").apply {
@@ -633,10 +639,18 @@ class WalletActivity : AppCompatActivity() {
                     if (attempt != biometricAttempt) return
                     unlockGate.finished()
                     if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+                    val raw = try {
+                        String(requireNotNull(result.cryptoObject?.cipher).doFinal(android.util.Base64.decode(wrapped, android.util.Base64.NO_WRAP)))
+                    } catch (_: Exception) {
+                        login(usePassword = true)
+                        message("Fingerprint unavailable. Sign in again.")
+                        return
+                    }
                     authenticationJob = task {
-                        val raw = String(requireNotNull(result.cryptoObject?.cipher).doFinal(android.util.Base64.decode(wrapped, android.util.Base64.NO_WRAP)))
-                        model.unlock(id, raw)
-                        render()
+                        when (model.unlock(id, raw)) {
+                            SyncOutcome.AUTHENTICATION_REQUIRED -> login(usePassword = true)
+                            SyncOutcome.SUCCESS, SyncOutcome.RETRYABLE -> render()
+                        }
                     }
                 }
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
