@@ -2,7 +2,7 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 val majorVersion = 3
 val minorVersion = 2
-val patchVersion = 1
+val patchVersion = 2
 
 plugins {
     alias(libs.plugins.android.application)
@@ -79,6 +79,7 @@ android {
         compilerOptions {
             jvmTarget.set(JvmTarget.JVM_11)
         }
+        kotlinDaemonJvmArgs = listOf("-Xmx512m", "-XX:MaxMetaspaceSize=256m")
     }
 }
 
@@ -132,4 +133,14 @@ tasks.register<JacocoReport>("jacocoTestReport") {
     executionData.setFrom(fileTree("build") {
         include("**/*.exec", "**/*.ec")
     })
+}
+
+// A fresh combined debug+release build exhausts the Gradle daemon's bounded
+// metaspace when Kotlin is forced in-process (CI does this for every job).
+// For only this build shape, compile with the separately bounded Kotlin daemon
+// configured above; unit-test jobs keep the CI-provided in-process strategy.
+val buildsBothVariants = gradle.startParameter.taskNames.any { it.endsWith("assembleDebug") } &&
+    gradle.startParameter.taskNames.any { it.endsWith("assembleRelease") }
+if (buildsBothVariants) {
+    project.ext["kotlin.compiler.execution.strategy"] = "daemon"
 }
